@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Multinex Edge Web Demo — 即時低光增強</title>
-  <link rel="stylesheet" href="style.css?v=4" />
+  <title>Multinex Two-Stage Edge Demo — 邊緣端夜視增強</title>
+  <link rel="stylesheet" href="style.css?v=5" />
   <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.all.min.js"></script>
 </head>
 <body>
@@ -12,15 +12,27 @@
     <div class="brand">
       <span class="badge">EDGE AI</span>
       <div>
-        <h1>Multinex 即時夜視增強</h1>
-        <p class="subtitle">100% 手機本機端 ONNX Runtime Web 推論 · 零雲端延遲</p>
+        <h1>Multinex 兩階段邊緣夜視部署</h1>
+        <p class="subtitle">Nano (0.7K) 即時預覽 ＋ Standard (44.6K) 高畫質精修 · 本機推論</p>
       </div>
     </div>
     <div id="statusPill" class="status-pill loading">載入模型中…</div>
   </header>
 
   <main class="container">
-    <!-- Viewport: Side-by-Side Full Frames (Default) or Split Slider -->
+    <!-- Top Stage Switcher -->
+    <div class="stage-tabs" id="stageTabs">
+      <button class="stage-tab active" data-stage="photo">
+        <span class="tab-title">🖼️ 高畫質單張精修</span>
+        <span class="tab-sub">Standard (44.6K) · 384×288 原圖對比</span>
+      </button>
+      <button class="stage-tab" data-stage="live">
+        <span class="tab-title">📷 即時鏡頭預覽</span>
+        <span class="tab-sub">Nano (0.7K) · 順跑 + Gain-EMA 防閃爍</span>
+      </button>
+    </div>
+
+    <!-- Viewport Card -->
     <section class="viewer-card">
       <div class="view-mode-bar" id="viewModeSelector">
         <button class="view-btn active" data-view="side-by-side">並排雙畫面（完整對比）</button>
@@ -35,10 +47,10 @@
         </div>
         <div class="pane">
           <canvas id="enhCanvas"></canvas>
-          <div class="label-tag label-right" id="afterLabelSide">Official (LOL-v1) 增強</div>
+          <div class="label-tag label-right" id="afterLabelSide">Official (LOL-v1)</div>
         </div>
         <div id="emptyOverlaySide" class="empty-overlay">
-          <p>選擇下方 <strong>「開啟後鏡頭」</strong>、<strong>「模擬暗景影片」</strong> 或 <strong>「上傳圖片」</strong> 開始即時推論</p>
+          <p id="emptyTextSide">點下方 <strong>「暗景範例圖」</strong> 或 <strong>「拍一張暗照 / 上傳圖片」</strong> 立即本機增強</p>
         </div>
       </div>
 
@@ -46,23 +58,23 @@
       <div class="viewer-wrapper" id="viewerWrapper" style="position: relative; display:none;">
         <canvas id="displayCanvas"></canvas>
         <div class="label-tag label-left">Raw 原始暗圖</div>
-        <div class="label-tag label-right" id="afterLabel">Official (LOL-v1) 增強</div>
+        <div class="label-tag label-right" id="afterLabel">Official (LOL-v1)</div>
         <div class="split-line" id="splitLine" style="left: 50%;">
           <div class="split-handle" aria-label="左右對比拉桿">⇄</div>
         </div>
         <div id="emptyOverlay" class="empty-overlay">
-          <p>選擇下方 <strong>「開啟後鏡頭」</strong>、<strong>「模擬暗景影片」</strong> 或 <strong>「上傳圖片」</strong> 開始即時推論</p>
+          <p id="emptyTextSplit">點下方 <strong>「暗景範例圖」</strong> 或 <strong>「拍一張暗照 / 上傳圖片」</strong> 立即本機增強</p>
         </div>
       </div>
 
       <!-- Telemetry Bar -->
       <div class="telemetry-bar">
         <div class="metric">
-          <span class="metric-label">推論延遲</span>
+          <span class="metric-label">單幀延遲</span>
           <span class="metric-value" id="metricLatency">-- ms</span>
         </div>
         <div class="metric">
-          <span class="metric-label">即時 FPS</span>
+          <span class="metric-label">速度 / 模式</span>
           <span class="metric-value" id="metricFps">--</span>
         </div>
         <div class="metric">
@@ -70,41 +82,52 @@
           <span class="metric-value" id="metricBackend">--</span>
         </div>
         <div class="metric">
-          <span class="metric-label">推論解析度</span>
+          <span class="metric-label">模型規模 / 解析度</span>
           <span class="metric-value" id="metricRes">--</span>
         </div>
       </div>
     </section>
 
-    <!-- Controls (Input Source Only) -->
-    <section class="controls-grid">
-      <div class="panel">
-        <h2>輸入來源</h2>
-        <div class="btn-row">
-          <button id="btnCamera" class="btn btn-primary">📷 開啟後鏡頭</button>
-          <button id="btnFlipCam" class="btn btn-secondary" disabled>🔄 切換前後鏡頭</button>
-          <button id="btnStop" class="btn btn-danger" disabled>⏹ 停止</button>
-        </div>
-        <div class="btn-row">
-          <button id="btnDemoVideo" class="btn btn-secondary">🎬 模擬暗景影片</button>
-          <label class="btn btn-secondary file-btn">
-            📁 上傳影片
-            <input type="file" id="inputVideoFile" accept="video/*" hidden />
-          </label>
-          <label class="btn btn-secondary file-btn">
-            🖼️ 上傳圖片
-            <input type="file" id="inputImageFile" accept="image/*" hidden />
-          </label>
-        </div>
+    <!-- Stage 1 Panel: Photo High-Res Refinement (Standard 44.6K) -->
+    <section class="panel" id="panelPhoto">
+      <h2>第一階段／精修：Standard (44.6K) 高畫質單張對比</h2>
+      <div class="segmented-2" id="stdModelSelector">
+        <button class="seg-btn active" data-model="official">Official (LOL-v1 原版)</button>
+        <button class="seg-btn" data-model="ours_det_v3">Ours v3 (偵測平衡版)</button>
       </div>
+      <div class="btn-row">
+        <button id="btnSampleStreet" class="btn btn-secondary">🌃 範例 1：暗景街道</button>
+        <button id="btnSampleIndoor" class="btn btn-secondary">🏠 範例 2：暗景室內</button>
+        <label class="btn btn-primary file-btn">
+          📷 拍一張暗照
+          <input type="file" id="inputCapturePhoto" accept="image/*" capture="environment" hidden />
+        </label>
+        <label class="btn btn-secondary file-btn">
+          🖼️ 上傳圖片
+          <input type="file" id="inputImageFile" accept="image/*" hidden />
+        </label>
+      </div>
+    </section>
+
+    <!-- Stage 2 Panel: Live Camera Preview (Nano 0.7K) -->
+    <section class="panel" id="panelLive" style="display:none;">
+      <h2>第二階段／預覽：Nano (0.7K) 即時鏡頭 ＋ Gain-EMA 防閃爍</h2>
+      <div class="btn-row">
+        <button id="btnCamera" class="btn btn-primary">📷 開啟後鏡頭預覽</button>
+        <button id="btnFlipCam" class="btn btn-secondary" disabled>🔄 切換鏡頭</button>
+        <button id="btnDemoVideo" class="btn btn-secondary">🎬 模擬暗景影片</button>
+        <button id="btnStop" class="btn btn-danger" disabled>⏹ 停止</button>
+      </div>
+      <button id="btnCaptureRefine" class="btn btn-accent-outline full-width" disabled>
+        📸 擷取目前畫面 → 送給 Standard (44.6K) 高畫質精修
+      </button>
     </section>
   </main>
 
-  <!-- Hidden media & offscreen canvases -->
   <video id="videoEl" playsinline muted loop style="display:none;"></video>
   <canvas id="offscreenIn" style="display:none;"></canvas>
   <canvas id="offscreenOut" style="display:none;"></canvas>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

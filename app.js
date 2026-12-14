@@ -1,152 +1,104 @@
-// Multinex Edge Web Demo (Member D)
-// 100% client-side inference via ONNX Runtime Web
-// Uses Retinex Gain-Map Guided Upsampling (128x96 -> 320x240) + Fixed Gain-EMA (alpha=0.75)
+// Multinex Two-Stage Edge Web Demo (Member D)
+// Stage 1 (Photo Refine): Standard (44.6K) at 384x288 for crisp visual comparison
+// Stage 2 (Live Preview): Nano (0.7K) at 192x160 + Fixed Gain-EMA (alpha=0.75) for smooth real-time FPS
 
 ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
 ort.env.wasm.numThreads = 1;
 
-const MODEL_URL = "models/official.onnx";
-const MODEL_LABEL = "Official (LOL-v1) 增強";
+const MODELS = {
+  official: { url: "models/official.onnx", label: "Official (LOL-v1)", scaleTag: "44.6K" },
+  ours_det_v3: { url: "models/ours_det_v3.onnx", label: "Ours v3 (偵測平衡)", scaleTag: "44.6K" },
+  nano_official: { url: "models/nano_official.onnx", label: "Nano (0.7K 即時預覽)", scaleTag: "0.7K" },
+};
+
+const PHOTO_W = 384;
+const PHOTO_H = 288;
+const LIVE_W = 256;
+const LIVE_H = 192;
 const FIXED_EMA_ALPHA = 0.75;
-const INFER_W = 128;
-const INFER_H = 96;
-const DISP_W = 320;
-const DISP_H = 240;
 
 // DOM Elements
 const statusPill = document.getElementById("statusPill");
+const stageTabs = document.querySelectorAll("#stageTabs .stage-tab");
+const panelPhoto = document.getElementById("panelPhoto");
+const panelLive = document.getElementById("panelLive");
+
+const viewBtns = document.querySelectorAll("#viewModeSelector .view-btn");
 const sideBySideView = document.getElementById("sideBySideView");
 const rawCanvas = document.getElementById("rawCanvas");
 const rawCtx = rawCanvas.getContext("2d");
 const enhCanvas = document.getElementById("enhCanvas");
 const enhCtx = enhCanvas.getContext("2d");
+const viewerWrapper = document.getElementById("viewerWrapper");
 const displayCanvas = document.getElementById("displayCanvas");
 const displayCtx = displayCanvas.getContext("2d");
+const splitLine = document.getElementById("splitLine");
+
 const offscreenIn = document.getElementById("offscreenIn");
 const offInCtx = offscreenIn.getContext("2d", { willReadFrequently: true });
 const offscreenOut = document.getElementById("offscreenOut");
 const offOutCtx = offscreenOut.getContext("2d");
 const videoEl = document.getElementById("videoEl");
+
 const emptyOverlay = document.getElementById("emptyOverlay");
 const emptyOverlaySide = document.getElementById("emptyOverlaySide");
+const emptyTextSide = document.getElementById("emptyTextSide");
+const emptyTextSplit = document.getElementById("emptyTextSplit");
 const afterLabel = document.getElementById("afterLabel");
 const afterLabelSide = document.getElementById("afterLabelSide");
-const viewBtns = document.querySelectorAll("#viewModeSelector .view-btn");
 
 const metricLatency = document.getElementById("metricLatency");
 const metricFps = document.getElementById("metricFps");
 const metricBackend = document.getElementById("metricBackend");
 const metricRes = document.getElementById("metricRes");
 
-const btnCamera = document.getElementById("btnCamera");
-const btnFlipCam = document.getElementById("btnFlipCam");
-const btnStop = document.getElementById("btnStop");
-const btnDemoVideo = document.getElementById("btnDemoVideo");
-const inputVideoFile = document.getElementById("inputVideoFile");
+const stdModelBtns = document.querySelectorAll("#stdModelSelector .seg-btn");
+const btnSampleStreet = document.getElementById("btnSampleStreet");
+const btnSampleIndoor = document.getElementById("btnSampleIndoor");
+const inputCapturePhoto = document.getElementById("inputCapturePhoto");
 const inputImageFile = document.getElementById("inputImageFile");
 
-// App State
-let session = null;
-let activeBackend = "--";
+const btnCamera = document.getElementById("btnCamera");
+const btnFlipCam = document.getElementById("btnFlipCam");
+const btnDemoVideo = document.getElementById("btnDemoVideo");
+const btnStop = document.getElementById("btnStop");
+const btnCaptureRefine = document.getElementById("btnCaptureRefine");
+
+// State
+const sessionCache = {};
+const backendCache = {};
+let activeStage = "photo"; // "photo" | "live"
+let activeStdModelKey = "official";
 let viewMode = "side-by-side"; // "side-by-side" | "split"
 let splitRatio = 0.5;
 
-let sourceMode = "none"; // "none" | "camera" | "video" | "synth" | "image"
+let curW = PHOTO_W;
+let curH = PHOTO_H;
+let inputArr = null;
+let outImgData = null;
+let prevGain = null;
+
+let sourceMode = "none"; // "none" | "image" | "camera" | "synth"
 let facingMode = "environment";
 let mediaStream = null;
-let staticImageEl = null;
+let staticImageSource = null;
 let animFrameId = null;
 let isInferring = false;
 
-// Pre-allocated frame buffers
-const numPixels = INFER_W * INFER_H;
-const totalFloats = 3 * numPixels;
-const inputArr = new Float32Array(totalFloats);
-const gainBuf = new Float32Array(totalFloats);
-let prevGain = null;
-let outImgData = null;
-
-const dispInCanvas = document.createElement("canvas");
-const dispInCtx = dispInCanvas.getContext("2d", { willReadFrequently: true });
-
-// Telemetry state
 let fpsSmooth = 0;
 let latencySmooth = 0;
 let lastFrameTime = performance.now();
 
-// Synthetic dark scene canvas (fallback when assets/demo_night.mp4 is absent)
 const synthCanvas = document.createElement("canvas");
 const synthCtx = synthCanvas.getContext("2d");
 let synthTick = 0;
 
+const captureCanvas = document.createElement("canvas");
+const captureCtx = captureCanvas.getContext("2d");
+
 function setStatus(text, type = "loading") {
   statusPill.textContent = text;
   statusPill.className = `status-pill ${type}`;
-}
-
-function initCanvases() {
-  dispInCanvas.width = DISP_W;
-  dispInCanvas.height = DISP_H;
-  offscreenIn.width = INFER_W;
-  offscreenIn.height = INFER_H;
-  offscreenOut.width = DISP_W;
-  offscreenOut.height = DISP_H;
-  rawCanvas.width = DISP_W;
-  rawCanvas.height = DISP_H;
-  enhCanvas.width = DISP_W;
-  enhCanvas.height = DISP_H;
-  displayCanvas.width = DISP_W;
-  displayCanvas.height = DISP_H;
-  synthCanvas.width = DISP_W;
-  synthCanvas.height = DISP_H;
-  outImgData = offOutCtx.createImageData(DISP_W, DISP_H);
-  metricRes.textContent = `${INFER_W}×${INFER_H} → ${DISP_W}×${DISP_H}`;
-}
-
-async function createSessionFromSource(source) {
-  const candidates = [];
-  if ("gpu" in navigator) candidates.push("webgpu");
-  candidates.push("webgl", "wasm");
-
-  let lastErr = null;
-  for (const ep of candidates) {
-    try {
-      const s = await ort.InferenceSession.create(source, {
-        executionProviders: [ep],
-        graphOptimizationLevel: "all",
-      });
-      // 1-frame warmup to ensure the execution provider runs all Multinex ops cleanly
-      const warmIn = new ort.Tensor("float32", new Float32Array(1 * 3 * INFER_H * INFER_W), [1, 3, INFER_H, INFER_W]);
-      await s.run({ input: warmIn });
-      activeBackend = ep.toUpperCase();
-      metricBackend.textContent = activeBackend;
-      return s;
-    } catch (err) {
-      lastErr = err;
-      console.warn(`Backend ${ep} failed, trying fallback:`, err);
-    }
-  }
-  throw lastErr || new Error("No ONNX Runtime backend available");
-}
-
-async function loadOfficialModel() {
-  setStatus("載入模型中…", "loading");
-  prevGain = null;
-  try {
-    const resp = await fetch(MODEL_URL);
-    if (!resp.ok) {
-      throw new Error(`找不到 ${MODEL_URL}`);
-    }
-    const buf = await resp.arrayBuffer();
-    session = await createSessionFromSource(buf);
-    afterLabel.textContent = MODEL_LABEL;
-    afterLabelSide.textContent = MODEL_LABEL;
-    setStatus(`模型就緒 (${activeBackend})`, "ready");
-  } catch (err) {
-    console.error(err);
-    setStatus("模型載入失敗", "error");
-    alert(err.message);
-  }
 }
 
 function setEmptyOverlayVisible(visible) {
@@ -155,7 +107,71 @@ function setEmptyOverlayVisible(visible) {
   emptyOverlaySide.style.display = val;
 }
 
-function stopCurrentSource() {
+function configureSize(w, h, scaleTag) {
+  curW = w;
+  curH = h;
+  offscreenIn.width = w;
+  offscreenIn.height = h;
+  offscreenOut.width = w;
+  offscreenOut.height = h;
+  rawCanvas.width = w;
+  rawCanvas.height = h;
+  enhCanvas.width = w;
+  enhCanvas.height = h;
+  displayCanvas.width = w;
+  displayCanvas.height = h;
+  synthCanvas.width = w;
+  synthCanvas.height = h;
+  inputArr = new Float32Array(3 * w * h);
+  outImgData = offOutCtx.createImageData(w, h);
+  prevGain = null;
+  fpsSmooth = 0;
+  latencySmooth = 0;
+  metricRes.textContent = `${scaleTag} · ${w}×${h}`;
+}
+
+async function getOrLoadSession(modelKey) {
+  if (sessionCache[modelKey]) {
+    const ep = backendCache[modelKey];
+    metricBackend.textContent = ep;
+    setStatus(`模型就緒 (${ep})`, "ready");
+    return sessionCache[modelKey];
+  }
+
+  const info = MODELS[modelKey];
+  setStatus(`載入 ${info.scaleTag} 模型中…`, "loading");
+  const resp = await fetch(info.url);
+  if (!resp.ok) throw new Error(`找不到 ${info.url}`);
+  const buf = await resp.arrayBuffer();
+
+  const candidates = [];
+  if ("gpu" in navigator) candidates.push("webgpu");
+  candidates.push("webgl", "wasm");
+
+  let lastErr = null;
+  for (const ep of candidates) {
+    try {
+      const s = await ort.InferenceSession.create(buf, {
+        executionProviders: [ep],
+        graphOptimizationLevel: "all",
+      });
+      // 1-frame warmup to verify op compatibility
+      const warmIn = new ort.Tensor("float32", new Float32Array(1 * 3 * 96 * 128), [1, 3, 96, 128]);
+      await s.run({ input: warmIn });
+      sessionCache[modelKey] = s;
+      backendCache[modelKey] = ep.toUpperCase();
+      metricBackend.textContent = ep.toUpperCase();
+      setStatus(`模型就緒 (${ep.toUpperCase()})`, "ready");
+      return s;
+    } catch (err) {
+      lastErr = err;
+      console.warn(`Backend ${ep} failed for ${modelKey}:`, err);
+    }
+  }
+  throw lastErr || new Error("No ONNX Runtime backend available");
+}
+
+function stopLiveStream() {
   if (animFrameId) {
     cancelAnimationFrame(animFrameId);
     animFrameId = null;
@@ -166,11 +182,14 @@ function stopCurrentSource() {
   }
   videoEl.pause();
   videoEl.removeAttribute("src");
-  sourceMode = "none";
   prevGain = null;
   btnFlipCam.disabled = true;
   btnStop.disabled = true;
-  setEmptyOverlayVisible(true);
+  btnCaptureRefine.disabled = true;
+  if (activeStage === "live") {
+    sourceMode = "none";
+    setEmptyOverlayVisible(true);
+  }
 }
 
 function drawSyntheticNightFrame() {
@@ -192,23 +211,23 @@ function drawSyntheticNightFrame() {
     synthCtx.fillRect(i * bw + 2, h * 0.55 - bh, bw - 4, bh);
   }
 
-  const carX = ((synthTick * 2.2) % (w + 100)) - 50;
+  const carX = ((synthTick * 1.8) % (w + 80)) - 40;
   synthCtx.fillStyle = "#1a202c";
-  synthCtx.fillRect(carX - 24, h * 0.68, 48, 20);
-  const beam = synthCtx.createRadialGradient(carX + 24, h * 0.72, 2, carX + 52, h * 0.72, 46);
+  synthCtx.fillRect(carX - 18, h * 0.68, 36, 15);
+  const beam = synthCtx.createRadialGradient(carX + 18, h * 0.72, 2, carX + 40, h * 0.72, 34);
   beam.addColorStop(0, "rgba(255, 240, 180, 0.85)");
   beam.addColorStop(1, "rgba(255, 240, 180, 0)");
   synthCtx.fillStyle = beam;
   synthCtx.beginPath();
-  synthCtx.arc(carX + 34, h * 0.72, 46, 0, Math.PI * 2);
+  synthCtx.arc(carX + 26, h * 0.72, 34, 0, Math.PI * 2);
   synthCtx.fill();
 
-  const pedX = w * 0.32 + Math.sin(synthTick * 0.03) * 18;
+  const pedX = w * 0.32 + Math.sin(synthTick * 0.04) * 14;
   synthCtx.fillStyle = "#161b26";
   synthCtx.beginPath();
-  synthCtx.arc(pedX, h * 0.62, 7, 0, Math.PI * 2);
+  synthCtx.arc(pedX, h * 0.62, 5, 0, Math.PI * 2);
   synthCtx.fill();
-  synthCtx.fillRect(pedX - 6, h * 0.65, 12, 26);
+  synthCtx.fillRect(pedX - 4, h * 0.65, 9, 20);
 
   const flicker = 0.04 + 0.025 * Math.sin(synthTick * 0.45);
   synthCtx.fillStyle = `rgba(255, 200, 120, ${flicker})`;
@@ -217,19 +236,18 @@ function drawSyntheticNightFrame() {
   return synthCanvas;
 }
 
-async function runSingleFrame(drawSource, useTemporalEma) {
-  if (!session || isInferring) return;
+async function runFrame(drawSource, modelKey, useTemporalEma) {
+  if (isInferring) return;
   isInferring = true;
 
   try {
-    // 1. Draw crisp frame onto dispInCanvas (DISP_W x DISP_H), then downscale to offscreenIn (INFER_W x INFER_H)
-    dispInCtx.drawImage(drawSource, 0, 0, DISP_W, DISP_H);
-    const dispRgba = dispInCtx.getImageData(0, 0, DISP_W, DISP_H).data;
+    const sess = await getOrLoadSession(modelKey);
+    const numPixels = curW * curH;
+    const totalFloats = 3 * numPixels;
 
-    offInCtx.drawImage(dispInCanvas, 0, 0, INFER_W, INFER_H);
-    const rgba = offInCtx.getImageData(0, 0, INFER_W, INFER_H).data;
+    offInCtx.drawImage(drawSource, 0, 0, curW, curH);
+    const rgba = offInCtx.getImageData(0, 0, curW, curH).data;
 
-    // 2. Convert HWC RGBA uint8 -> NCHW RGB float32 [0, 1]
     for (let i = 0; i < numPixels; i++) {
       const idx4 = i * 4;
       inputArr[i] = rgba[idx4] / 255.0;
@@ -237,111 +255,69 @@ async function runSingleFrame(drawSource, useTemporalEma) {
       inputArr[2 * numPixels + i] = rgba[idx4 + 2] / 255.0;
     }
 
-    const inputTensor = new ort.Tensor("float32", inputArr, [1, 3, INFER_H, INFER_W]);
-    const tInfer0 = performance.now();
-    const results = await session.run({ input: inputTensor });
-    const inferMs = performance.now() - tInfer0;
-
+    const inputTensor = new ort.Tensor("float32", inputArr, [1, 3, curH, curW]);
+    const t0 = performance.now();
+    const results = await sess.run({ input: inputTensor });
+    const inferMs = performance.now() - t0;
     const rawOut = results.output.data;
 
-    // 3. Stabilized Retinex Gain Map + Fixed Gain-EMA Anti-Flicker (alpha = 0.75)
-    const GAIN_EPS = 0.02;
     if (useTemporalEma) {
-      if (!prevGain) {
+      if (!prevGain || prevGain.length !== totalFloats) {
         prevGain = new Float32Array(totalFloats);
         for (let j = 0; j < totalFloats; j++) {
           const outClamped = Math.min(1.0, Math.max(0.0, rawOut[j]));
-          prevGain[j] = (outClamped + GAIN_EPS) / (inputArr[j] + GAIN_EPS);
+          prevGain[j] = outClamped / (inputArr[j] + 1e-4);
         }
       } else {
         const oneMinusAlpha = 1.0 - FIXED_EMA_ALPHA;
         for (let j = 0; j < totalFloats; j++) {
           const outClamped = Math.min(1.0, Math.max(0.0, rawOut[j]));
-          const curGain = (outClamped + GAIN_EPS) / (inputArr[j] + GAIN_EPS);
+          const curGain = outClamped / (inputArr[j] + 1e-4);
           prevGain[j] = FIXED_EMA_ALPHA * curGain + oneMinusAlpha * prevGain[j];
         }
       }
     } else {
       prevGain = null;
-      for (let j = 0; j < totalFloats; j++) {
-        const outClamped = Math.min(1.0, Math.max(0.0, rawOut[j]));
-        gainBuf[j] = (outClamped + GAIN_EPS) / (inputArr[j] + GAIN_EPS);
-      }
     }
 
-    const activeGain = useTemporalEma && prevGain ? prevGain : gainBuf;
-
-    // 4. Retinex Guided Upsampling onto crisp DISP_W x DISP_H input
     const outRgba = outImgData.data;
-    const scaleX = INFER_W / DISP_W;
-    const scaleY = INFER_H / DISP_H;
-    const maxGX = INFER_W - 1;
-    const maxGY = INFER_H - 1;
-    const offG = numPixels;
-    const offB = 2 * numPixels;
-
-    for (let y = 0; y < DISP_H; y++) {
-      const gy = Math.min(maxGY, Math.max(0, (y + 0.5) * scaleY - 0.5));
-      const y0 = gy | 0;
-      const y1 = y0 < maxGY ? y0 + 1 : maxGY;
-      const fy = gy - y0;
-      const wy0 = 1.0 - fy;
-      const row0 = y0 * INFER_W;
-      const row1 = y1 * INFER_W;
-
-      for (let x = 0; x < DISP_W; x++) {
-        const gx = Math.min(maxGX, Math.max(0, (x + 0.5) * scaleX - 0.5));
-        const x0 = gx | 0;
-        const x1 = x0 < maxGX ? x0 + 1 : maxGX;
-        const fx = gx - x0;
-        const wx0 = 1.0 - fx;
-
-        const w00 = wx0 * wy0;
-        const w10 = fx * wy0;
-        const w01 = wx0 * fy;
-        const w11 = fx * fy;
-
-        const i00 = row0 + x0;
-        const i10 = row0 + x1;
-        const i01 = row1 + x0;
-        const i11 = row1 + x1;
-
-        const gR = activeGain[i00] * w00 + activeGain[i10] * w10 + activeGain[i01] * w01 + activeGain[i11] * w11;
-        const gG = activeGain[offG + i00] * w00 + activeGain[offG + i10] * w10 + activeGain[offG + i01] * w01 + activeGain[offG + i11] * w11;
-        const gB = activeGain[offB + i00] * w00 + activeGain[offB + i10] * w10 + activeGain[offB + i01] * w01 + activeGain[offB + i11] * w11;
-
-        const p4 = (y * DISP_W + x) * 4;
-        const inR = dispRgba[p4] / 255.0;
-        const inG = dispRgba[p4 + 1] / 255.0;
-        const inB = dispRgba[p4 + 2] / 255.0;
-
-        const outR = (inR + GAIN_EPS) * gR - GAIN_EPS;
-        const outG = (inG + GAIN_EPS) * gG - GAIN_EPS;
-        const outB = (inB + GAIN_EPS) * gB - GAIN_EPS;
-
-        outRgba[p4] = Math.min(255, Math.max(0, Math.round(outR * 255)));
-        outRgba[p4 + 1] = Math.min(255, Math.max(0, Math.round(outG * 255)));
-        outRgba[p4 + 2] = Math.min(255, Math.max(0, Math.round(outB * 255)));
-        outRgba[p4 + 3] = 255;
+    for (let i = 0; i < numPixels; i++) {
+      let r, g, b;
+      if (useTemporalEma && prevGain) {
+        r = inputArr[i] * prevGain[i];
+        g = inputArr[numPixels + i] * prevGain[numPixels + i];
+        b = inputArr[2 * numPixels + i] * prevGain[2 * numPixels + i];
+      } else {
+        r = rawOut[i];
+        g = rawOut[numPixels + i];
+        b = rawOut[2 * numPixels + i];
       }
+      const idx4 = i * 4;
+      outRgba[idx4] = Math.min(255, Math.max(0, Math.round(r * 255)));
+      outRgba[idx4 + 1] = Math.min(255, Math.max(0, Math.round(g * 255)));
+      outRgba[idx4 + 2] = Math.min(255, Math.max(0, Math.round(b * 255)));
+      outRgba[idx4 + 3] = 255;
     }
     offOutCtx.putImageData(outImgData, 0, 0);
 
-    // 5. Render Side-by-Side or Split Before/After
     renderOutput();
 
-    // 6. Telemetry update
-    const now = performance.now();
-    const dt = Math.max(1, now - lastFrameTime);
-    lastFrameTime = now;
-    const instFps = 1000.0 / dt;
-    fpsSmooth = fpsSmooth === 0 ? instFps : 0.85 * fpsSmooth + 0.15 * instFps;
-    latencySmooth = latencySmooth === 0 ? inferMs : 0.85 * latencySmooth + 0.15 * inferMs;
-
-    metricLatency.textContent = `${latencySmooth.toFixed(1)} ms`;
-    metricFps.textContent = useTemporalEma ? fpsSmooth.toFixed(1) : "靜態圖";
+    if (useTemporalEma) {
+      const now = performance.now();
+      const dt = Math.max(1, now - lastFrameTime);
+      lastFrameTime = now;
+      const instFps = 1000.0 / dt;
+      fpsSmooth = fpsSmooth === 0 ? instFps : 0.85 * fpsSmooth + 0.15 * instFps;
+      latencySmooth = latencySmooth === 0 ? inferMs : 0.85 * latencySmooth + 0.15 * inferMs;
+      metricLatency.textContent = `${latencySmooth.toFixed(1)} ms`;
+      metricFps.textContent = `${fpsSmooth.toFixed(1)} FPS`;
+    } else {
+      metricLatency.textContent = `${inferMs.toFixed(0)} ms`;
+      metricFps.textContent = "高畫質單張";
+    }
   } catch (err) {
     console.error("Inference error:", err);
+    setStatus("推論錯誤", "error");
   } finally {
     isInferring = false;
   }
@@ -349,40 +325,93 @@ async function runSingleFrame(drawSource, useTemporalEma) {
 
 function renderOutput() {
   if (viewMode === "side-by-side") {
-    rawCtx.drawImage(dispInCanvas, 0, 0, DISP_W, DISP_H);
-    enhCtx.drawImage(offscreenOut, 0, 0, DISP_W, DISP_H);
+    rawCtx.drawImage(offscreenIn, 0, 0, curW, curH);
+    enhCtx.drawImage(offscreenOut, 0, 0, curW, curH);
   } else {
     renderSplitView();
   }
 }
 
 function renderSplitView() {
-  const splitX = Math.round(DISP_W * splitRatio);
-  displayCtx.drawImage(dispInCanvas, 0, 0, splitX, DISP_H, 0, 0, splitX, DISP_H);
-  if (splitX < DISP_W) {
+  const splitX = Math.round(curW * splitRatio);
+  displayCtx.drawImage(offscreenIn, 0, 0, splitX, curH, 0, 0, splitX, curH);
+  if (splitX < curW) {
     displayCtx.drawImage(
       offscreenOut,
-      splitX, 0, DISP_W - splitX, DISP_H,
-      splitX, 0, DISP_W - splitX, DISP_H
+      splitX, 0, curW - splitX, curH,
+      splitX, 0, curW - splitX, curH
     );
   }
 }
 
-function loopFrame() {
-  if (sourceMode === "none" || sourceMode === "image") return;
-  if (sourceMode === "camera" || sourceMode === "video") {
-    if (videoEl.readyState >= 2) {
-      runSingleFrame(videoEl, true);
-    }
+function loopLiveFrame() {
+  if (activeStage !== "live" || sourceMode === "none" || sourceMode === "image") return;
+  if (sourceMode === "camera" && videoEl.readyState >= 2) {
+    runFrame(videoEl, "nano_official", true);
   } else if (sourceMode === "synth") {
     const frame = drawSyntheticNightFrame();
-    runSingleFrame(frame, true);
+    runFrame(frame, "nano_official", true);
   }
-  animFrameId = requestAnimationFrame(loopFrame);
+  animFrameId = requestAnimationFrame(loopLiveFrame);
+}
+
+async function refinePhotoSource(imgOrCanvas) {
+  staticImageSource = imgOrCanvas;
+  sourceMode = "image";
+  setEmptyOverlayVisible(false);
+  const info = MODELS[activeStdModelKey];
+  afterLabel.textContent = info.label;
+  afterLabelSide.textContent = info.label;
+  configureSize(PHOTO_W, PHOTO_H, info.scaleTag);
+  await runFrame(imgOrCanvas, activeStdModelKey, false);
+}
+
+async function loadSampleImage(url) {
+  const img = new Image();
+  img.onload = async () => {
+    await refinePhotoSource(img);
+  };
+  img.src = url;
+}
+
+async function switchStage(stage) {
+  if (activeStage === stage) return;
+  stopLiveStream();
+  activeStage = stage;
+
+  stageTabs.forEach((t) => t.classList.toggle("active", t.dataset.stage === stage));
+
+  if (stage === "photo") {
+    panelPhoto.style.display = "flex";
+    panelLive.style.display = "none";
+    const info = MODELS[activeStdModelKey];
+    afterLabel.textContent = info.label;
+    afterLabelSide.textContent = info.label;
+    emptyTextSide.innerHTML = '點下方 <strong>「暗景範例圖」</strong> 或 <strong>「拍一張暗照 / 上傳圖片」</strong> 立即本機增強';
+    emptyTextSplit.innerHTML = emptyTextSide.innerHTML;
+    configureSize(PHOTO_W, PHOTO_H, info.scaleTag);
+    if (staticImageSource) {
+      await refinePhotoSource(staticImageSource);
+    } else {
+      setEmptyOverlayVisible(true);
+    }
+  } else {
+    panelPhoto.style.display = "none";
+    panelLive.style.display = "flex";
+    const info = MODELS.nano_official;
+    afterLabel.textContent = info.label;
+    afterLabelSide.textContent = info.label;
+    emptyTextSide.innerHTML = '點下方 <strong>「開啟後鏡頭預覽」</strong> 或 <strong>「模擬暗景影片」</strong> 體驗 Nano (0.7K) 順跑';
+    emptyTextSplit.innerHTML = emptyTextSide.innerHTML;
+    configureSize(LIVE_W, LIVE_H, info.scaleTag);
+    sourceMode = "none";
+    setEmptyOverlayVisible(true);
+    await getOrLoadSession("nano_official");
+  }
 }
 
 async function startCamera() {
-  stopCurrentSource();
+  stopLiveStream();
   try {
     mediaStream = await navigator.mediaDevices.getUserMedia({
       video: {
@@ -398,73 +427,78 @@ async function startCamera() {
     setEmptyOverlayVisible(false);
     btnFlipCam.disabled = false;
     btnStop.disabled = false;
+    btnCaptureRefine.disabled = false;
     lastFrameTime = performance.now();
-    loopFrame();
+    loopLiveFrame();
   } catch (err) {
     alert("無法開啟相機，請確認網址為 HTTPS 且已允許相機權限。\n錯誤：" + err.message);
   }
 }
 
-async function startDemoVideo() {
-  stopCurrentSource();
-  try {
-    const resp = await fetch("assets/demo_night.mp4", { method: "HEAD" });
-    if (resp.ok) {
-      videoEl.srcObject = null;
-      videoEl.src = "assets/demo_night.mp4";
-      await videoEl.play();
-      sourceMode = "video";
-      setEmptyOverlayVisible(false);
-      btnStop.disabled = false;
-      lastFrameTime = performance.now();
-      loopFrame();
-      return;
-    }
-  } catch (_) {}
-
+function startSynthLive() {
+  stopLiveStream();
   sourceMode = "synth";
   setEmptyOverlayVisible(false);
   btnStop.disabled = false;
+  btnCaptureRefine.disabled = false;
   lastFrameTime = performance.now();
-  loopFrame();
+  loopLiveFrame();
 }
 
 // Event Listeners
+stageTabs.forEach((tab) => {
+  tab.addEventListener("click", () => switchStage(tab.dataset.stage));
+});
+
+stdModelBtns.forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    stdModelBtns.forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    activeStdModelKey = btn.dataset.model;
+    if (staticImageSource) {
+      await refinePhotoSource(staticImageSource);
+    } else {
+      const info = MODELS[activeStdModelKey];
+      afterLabel.textContent = info.label;
+      afterLabelSide.textContent = info.label;
+      await getOrLoadSession(activeStdModelKey);
+    }
+  });
+});
+
+btnSampleStreet.addEventListener("click", () => loadSampleImage("samples/sample_dark_street.jpg"));
+btnSampleIndoor.addEventListener("click", () => loadSampleImage("samples/sample_dark_indoor.jpg"));
+
+function handlePhotoFile(e) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = async () => {
+    await refinePhotoSource(img);
+  };
+  img.src = URL.createObjectURL(file);
+}
+inputCapturePhoto.addEventListener("change", handlePhotoFile);
+inputImageFile.addEventListener("change", handlePhotoFile);
+
 btnCamera.addEventListener("click", startCamera);
 btnFlipCam.addEventListener("click", () => {
   facingMode = facingMode === "environment" ? "user" : "environment";
   startCamera();
 });
-btnStop.addEventListener("click", stopCurrentSource);
-btnDemoVideo.addEventListener("click", startDemoVideo);
+btnDemoVideo.addEventListener("click", startSynthLive);
+btnStop.addEventListener("click", stopLiveStream);
 
-inputVideoFile.addEventListener("change", async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  stopCurrentSource();
-  videoEl.srcObject = null;
-  videoEl.src = URL.createObjectURL(file);
-  await videoEl.play();
-  sourceMode = "video";
-  setEmptyOverlayVisible(false);
-  btnStop.disabled = false;
-  lastFrameTime = performance.now();
-  loopFrame();
-});
-
-inputImageFile.addEventListener("change", (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  stopCurrentSource();
-  const img = new Image();
-  img.onload = async () => {
-    staticImageEl = img;
-    sourceMode = "image";
-    setEmptyOverlayVisible(false);
-    btnStop.disabled = false;
-    await runSingleFrame(img, false);
-  };
-  img.src = URL.createObjectURL(file);
+btnCaptureRefine.addEventListener("click", async () => {
+  captureCanvas.width = PHOTO_W;
+  captureCanvas.height = PHOTO_H;
+  if (sourceMode === "camera" && videoEl.readyState >= 2) {
+    captureCtx.drawImage(videoEl, 0, 0, PHOTO_W, PHOTO_H);
+  } else {
+    captureCtx.drawImage(offscreenIn, 0, 0, PHOTO_W, PHOTO_H);
+  }
+  staticImageSource = captureCanvas;
+  await switchStage("photo");
 });
 
 viewBtns.forEach((btn) => {
@@ -483,9 +517,7 @@ viewBtns.forEach((btn) => {
   });
 });
 
-// Split Slider Drag (Mouse + Touch)
-const viewerWrapper = document.getElementById("viewerWrapper");
-const splitLine = document.getElementById("splitLine");
+// Split Slider Drag
 let draggingSplit = false;
 function updateSplitFromClientX(clientX) {
   const rect = viewerWrapper.getBoundingClientRect();
@@ -505,6 +537,6 @@ viewerWrapper.addEventListener("pointermove", (e) => {
 viewerWrapper.addEventListener("pointerup", () => { draggingSplit = false; });
 viewerWrapper.addEventListener("pointercancel", () => { draggingSplit = false; });
 
-// Init
-initCanvases();
-loadOfficialModel();
+// Init: Stage 1 (Standard 44.6K) + auto-load first dark sample so page immediately shows comparison
+configureSize(PHOTO_W, PHOTO_H, MODELS[activeStdModelKey].scaleTag);
+loadSampleImage("samples/sample_dark_street.jpg");
