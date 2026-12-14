@@ -94,6 +94,58 @@ body {
   overflow: hidden;
 }
 
+.view-mode-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 8px 10px;
+  background: #0f1520;
+  border-bottom: 1px solid var(--border);
+}
+
+.view-btn {
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #131a26;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.view-btn.active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.side-by-side-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 6px;
+  background: #05070b;
+}
+
+.pane {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #000;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+#rawCanvas,
+#enhCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+
 .viewer-wrapper {
   position: relative;
   width: 100%;

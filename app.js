@@ -19,6 +19,11 @@ const MODEL_LABELS = {
 
 // DOM Elements
 const statusPill = document.getElementById("statusPill");
+const sideBySideView = document.getElementById("sideBySideView");
+const rawCanvas = document.getElementById("rawCanvas");
+const rawCtx = rawCanvas.getContext("2d");
+const enhCanvas = document.getElementById("enhCanvas");
+const enhCtx = enhCanvas.getContext("2d");
 const displayCanvas = document.getElementById("displayCanvas");
 const displayCtx = displayCanvas.getContext("2d");
 const offscreenIn = document.getElementById("offscreenIn");
@@ -27,7 +32,10 @@ const offscreenOut = document.getElementById("offscreenOut");
 const offOutCtx = offscreenOut.getContext("2d");
 const videoEl = document.getElementById("videoEl");
 const emptyOverlay = document.getElementById("emptyOverlay");
+const emptyOverlaySide = document.getElementById("emptyOverlaySide");
 const afterLabel = document.getElementById("afterLabel");
+const afterLabelSide = document.getElementById("afterLabelSide");
+const viewBtns = document.querySelectorAll("#viewModeSelector .view-btn");
 
 const viewerWrapper = document.getElementById("viewerWrapper");
 const splitLine = document.getElementById("splitLine");
@@ -56,9 +64,13 @@ const modelBtns = document.querySelectorAll("#modelSelector .seg-btn");
 let session = null;
 let activeBackend = "--";
 let currentModelKey = "ours_det_v3";
-let inferW = 320;
-let inferH = 256;
+let viewMode = "side-by-side"; // "side-by-side" | "split"
+let userPickedRes = false;
+let inferW = 192;
+let inferH = 160;
 let splitRatio = 0.5;
+let inputArr = null;
+let outImgData = null;
 
 let sourceMode = "none"; // "none" | "camera" | "video" | "synth" | "image"
 let facingMode = "environment";
@@ -98,7 +110,7 @@ function detectDeviceSummary() {
 async function createSessionFromSource(source) {
   const candidates = [];
   if ("gpu" in navigator) candidates.push("webgpu");
-  candidates.push("wasm");
+  candidates.push("webgl", "wasm");
 
   let lastErr = null;
   for (const ep of candidates) {
@@ -107,6 +119,9 @@ async function createSessionFromSource(source) {
         executionProviders: [ep],
         graphOptimizationLevel: "all",
       });
+      // 1-frame warmup to ensure the execution provider runs all Multinex ops cleanly
+      const warmIn = new ort.Tensor("float32", new Float32Array(1 * 3 * 128 * 160), [1, 3, 128, 160]);
+      await s.run({ input: warmIn });
       activeBackend = ep.toUpperCase();
       metricBackend.textContent = activeBackend;
       return s;
@@ -135,7 +150,13 @@ async function loadModel(key, customBuffer = null) {
       session = await createSessionFromSource(buf);
       currentModelKey = key;
     }
-    afterLabel.textContent = MODEL_LABELS[currentModelKey] || "Enhanced";
+    if (activeBackend === "WASM" && !userPickedRes) {
+      resSelect.value = "160x128";
+      updateResolution();
+    }
+    const labelText = MODEL_LABELS[currentModelKey] || "Enhanced";
+    afterLabel.textContent = labelText;
+    afterLabelSide.textContent = labelText;
     setStatus(`模型就緒 (${activeBackend})`, "ready");
     if (sourceMode === "image" && staticImageEl) {
       await runSingleFrame(staticImageEl, false);
@@ -147,6 +168,12 @@ async function loadModel(key, customBuffer = null) {
   }
 }
 
+function setEmptyOverlayVisible(visible) {
+  const val = visible ? "flex" : "none";
+  emptyOverlay.style.display = val;
+  emptyOverlaySide.style.display = val;
+}
+
 function updateResolution() {
   const [w, h] = resSelect.value.split("x").map(Number);
   inferW = w;
@@ -155,11 +182,19 @@ function updateResolution() {
   offscreenIn.height = inferH;
   offscreenOut.width = inferW;
   offscreenOut.height = inferH;
+  rawCanvas.width = inferW;
+  rawCanvas.height = inferH;
+  enhCanvas.width = inferW;
+  enhCanvas.height = inferH;
   displayCanvas.width = inferW;
   displayCanvas.height = inferH;
   synthCanvas.width = inferW;
   synthCanvas.height = inferH;
+  inputArr = new Float32Array(3 * inferW * inferH);
+  outImgData = offOutCtx.createImageData(inferW, inferH);
   prevGain = null;
+  fpsSmooth = 0;
+  latencySmooth = 0;
   metricRes.textContent = `${inferW}×${inferH}`;
 }
 
@@ -178,7 +213,7 @@ function stopCurrentSource() {
   prevGain = null;
   btnFlipCam.disabled = true;
   btnStop.disabled = true;
-  emptyOverlay.style.display = "flex";
+  setEmptyOverlayVisible(true);
 }
 
 function drawSyntheticNightFrame() {
@@ -242,8 +277,10 @@ async function runSingleFrame(drawSource, useTemporalEma) {
     const rgba = imgData.data;
     const numPixels = inferW * inferH;
 
-    // 2. Convert HWC RGBA uint8 -> NCHW RGB float32 [0, 1]
-    const inputArr = new Float32Array(3 * numPixels);
+    // 2. Convert HWC RGBA uint8 -> NCHW RGB float32 [0, 1] (reuse pre-allocated inputArr)
+    if (!inputArr || inputArr.length !== 3 * numPixels) {
+      inputArr = new Float32Array(3 * numPixels);
+    }
     for (let i = 0; i < numPixels; i++) {
       const idx4 = i * 4;
       inputArr[i] = rgba[idx4] / 255.0;
@@ -282,8 +319,10 @@ async function runSingleFrame(drawSource, useTemporalEma) {
       prevGain = null;
     }
 
-    // 4. Convert NCHW float32 -> HWC RGBA uint8 on offscreenOut
-    const outImgData = offOutCtx.createImageData(inferW, inferH);
+    // 4. Convert NCHW float32 -> HWC RGBA uint8 on offscreenOut (reuse outImgData)
+    if (!outImgData || outImgData.width !== inferW || outImgData.height !== inferH) {
+      outImgData = offOutCtx.createImageData(inferW, inferH);
+    }
     const outRgba = outImgData.data;
     for (let i = 0; i < numPixels; i++) {
       let r, g, b;
@@ -304,8 +343,8 @@ async function runSingleFrame(drawSource, useTemporalEma) {
     }
     offOutCtx.putImageData(outImgData, 0, 0);
 
-    // 5. Render Split Before/After onto displayCanvas
-    renderSplitView();
+    // 5. Render Side-by-Side or Split Before/After
+    renderOutput();
 
     // 6. Telemetry update
     const now = performance.now();
@@ -321,6 +360,15 @@ async function runSingleFrame(drawSource, useTemporalEma) {
     console.error("Inference error:", err);
   } finally {
     isInferring = false;
+  }
+}
+
+function renderOutput() {
+  if (viewMode === "side-by-side") {
+    rawCtx.drawImage(offscreenIn, 0, 0, inferW, inferH);
+    enhCtx.drawImage(offscreenOut, 0, 0, inferW, inferH);
+  } else {
+    renderSplitView();
   }
 }
 
@@ -365,7 +413,7 @@ async function startCamera() {
     videoEl.srcObject = mediaStream;
     await videoEl.play();
     sourceMode = "camera";
-    emptyOverlay.style.display = "none";
+    setEmptyOverlayVisible(false);
     btnFlipCam.disabled = false;
     btnStop.disabled = false;
     lastFrameTime = performance.now();
@@ -385,7 +433,7 @@ async function startDemoVideo() {
       videoEl.src = "assets/demo_night.mp4";
       await videoEl.play();
       sourceMode = "video";
-      emptyOverlay.style.display = "none";
+      setEmptyOverlayVisible(false);
       btnStop.disabled = false;
       lastFrameTime = performance.now();
       loopFrame();
@@ -394,7 +442,7 @@ async function startDemoVideo() {
   } catch (_) {}
 
   sourceMode = "synth";
-  emptyOverlay.style.display = "none";
+  setEmptyOverlayVisible(false);
   btnStop.disabled = false;
   lastFrameTime = performance.now();
   loopFrame();
@@ -417,7 +465,7 @@ inputVideoFile.addEventListener("change", async (e) => {
   videoEl.src = URL.createObjectURL(file);
   await videoEl.play();
   sourceMode = "video";
-  emptyOverlay.style.display = "none";
+  setEmptyOverlayVisible(false);
   btnStop.disabled = false;
   lastFrameTime = performance.now();
   loopFrame();
@@ -431,7 +479,7 @@ inputImageFile.addEventListener("change", (e) => {
   img.onload = async () => {
     staticImageEl = img;
     sourceMode = "image";
-    emptyOverlay.style.display = "none";
+    setEmptyOverlayVisible(false);
     btnStop.disabled = false;
     await runSingleFrame(img, false);
   };
@@ -454,7 +502,24 @@ modelBtns.forEach((btn) => {
   });
 });
 
+viewBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    viewBtns.forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    viewMode = btn.dataset.view;
+    if (viewMode === "side-by-side") {
+      sideBySideView.style.display = "grid";
+      viewerWrapper.style.display = "none";
+    } else {
+      sideBySideView.style.display = "none";
+      viewerWrapper.style.display = "block";
+    }
+    if (sourceMode !== "none") renderOutput();
+  });
+});
+
 resSelect.addEventListener("change", async () => {
+  userPickedRes = true;
   updateResolution();
   if (sourceMode === "image" && staticImageEl) {
     await runSingleFrame(staticImageEl, false);

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Multinex Edge Web Demo — 即時低光增強</title>
   <link rel="stylesheet" href="style.css" />
-  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.all.min.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -20,9 +20,30 @@
   </header>
 
   <main class="container">
-    <!-- Viewport with Before/After Split Slider -->
+    <!-- Viewport: Side-by-Side Full Frames (Default) or Split Slider -->
     <section class="viewer-card">
-      <div class="viewer-wrapper" id="viewerWrapper">
+      <div class="view-mode-bar" id="viewModeSelector">
+        <button class="view-btn active" data-view="side-by-side">並排雙畫面（完整對比）</button>
+        <button class="view-btn" data-view="split">左右拉桿對比</button>
+      </div>
+
+      <!-- Side-by-Side Full Frames -->
+      <div class="side-by-side-grid" id="sideBySideView">
+        <div class="pane">
+          <canvas id="rawCanvas"></canvas>
+          <div class="label-tag label-left">Raw 原始畫面</div>
+        </div>
+        <div class="pane">
+          <canvas id="enhCanvas"></canvas>
+          <div class="label-tag label-right" id="afterLabelSide">Ours v3 增強</div>
+        </div>
+        <div id="emptyOverlaySide" class="empty-overlay">
+          <p>選擇下方 <strong>「開啟後鏡頭」</strong>、<strong>「模擬暗景影片」</strong> 或 <strong>「上傳圖片」</strong> 開始即時推論</p>
+        </div>
+      </div>
+
+      <!-- Split Slider View -->
+      <div class="viewer-wrapper" id="viewerWrapper" style="display:none;">
         <canvas id="displayCanvas"></canvas>
         <div class="label-tag label-left">Raw 原始暗圖</div>
         <div class="label-tag label-right" id="afterLabel">Ours v3 增強</div>
@@ -30,7 +51,7 @@
           <div class="split-handle" aria-label="左右對比拉桿">⇄</div>
         </div>
         <div id="emptyOverlay" class="empty-overlay">
-          <p>選擇下方 <strong>「開啟後鏡頭」</strong>、<strong>「暗景影片」</strong> 或 <strong>「測試圖片」</strong> 開始即時推論</p>
+          <p>選擇下方 <strong>「開啟後鏡頭」</strong>、<strong>「模擬暗景影片」</strong> 或 <strong>「上傳圖片」</strong> 開始即時推論</p>
         </div>
       </div>
 
@@ -89,10 +110,10 @@
         <div class="row-between">
           <label for="resSelect">推論解析度（32 倍數）</label>
           <select id="resSelect">
-            <option value="256x192">256 × 192（極速）</option>
-            <option value="320x256" selected>320 × 256（手機推薦）</option>
-            <option value="384x288">384 × 288（平衡）</option>
-            <option value="512x384">512 × 384（高畫質）</option>
+            <option value="160x128">160 × 128（極速流暢，手機推薦）</option>
+            <option value="192x160" selected>192 × 160（流暢平衡）</option>
+            <option value="256x192">256 × 192（WebGPU 推薦）</option>
+            <option value="320x256">320 × 256（高畫質）</option>
           </select>
         </div>
         <div class="row-between">
