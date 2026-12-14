@@ -1,0 +1,5 @@
+# Keep raw PyTorch weights local (web demo only needs models/*.onnx)
+weights/
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Multinex Edge Web Demo — 即時低光增強</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="badge">EDGE AI</span>
+      <div>
+        <h1>Multinex 即時夜視增強</h1>
+        <p class="subtitle">100% 手機本機端 ONNX Runtime Web 推論 · 零雲端延遲</p>
+      </div>
+    </div>
+    <div id="statusPill" class="status-pill loading">載入模型中…</div>
+  </header>
+
+  <main class="container">
+    <!-- Viewport with Before/After Split Slider -->
+    <section class="viewer-card">
+      <div class="viewer-wrapper" id="viewerWrapper">
+        <canvas id="displayCanvas"></canvas>
+        <div class="label-tag label-left">Raw 原始暗圖</div>
+        <div class="label-tag label-right" id="afterLabel">Ours v3 增強</div>
+        <div class="split-line" id="splitLine" style="left: 50%;">
+          <div class="split-handle" aria-label="左右對比拉桿">⇄</div>
+        </div>
+        <div id="emptyOverlay" class="empty-overlay">
+          <p>選擇下方 <strong>「開啟後鏡頭」</strong>、<strong>「暗景影片」</strong> 或 <strong>「測試圖片」</strong> 開始即時推論</p>
+        </div>
+      </div>
+
+      <!-- Telemetry Bar -->
+      <div class="telemetry-bar">
+        <div class="metric">
+          <span class="metric-label">推論延遲</span>
+          <span class="metric-value" id="metricLatency">-- ms</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">即時 FPS</span>
+          <span class="metric-value" id="metricFps">--</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">運算後端</span>
+          <span class="metric-value" id="metricBackend">--</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">推論解析度</span>
+          <span class="metric-value" id="metricRes">--</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Controls -->
+    <section class="controls-grid">
+      <!-- Input Source -->
+      <div class="panel">
+        <h2>1. 輸入來源</h2>
+        <div class="btn-row">
+          <button id="btnCamera" class="btn btn-primary">📷 開啟後鏡頭</button>
+          <button id="btnFlipCam" class="btn btn-secondary" disabled>🔄 切換前後鏡頭</button>
+          <button id="btnStop" class="btn btn-danger" disabled>⏹ 停止</button>
+        </div>
+        <div class="btn-row">
+          <button id="btnDemoVideo" class="btn btn-secondary">🎬 模擬暗景影片</button>
+          <label class="btn btn-secondary file-btn">
+            📁 上傳影片
+            <input type="file" id="inputVideoFile" accept="video/*" hidden />
+          </label>
+          <label class="btn btn-secondary file-btn">
+            🖼️ 上傳圖片
+            <input type="file" id="inputImageFile" accept="image/*" hidden />
+          </label>
+        </div>
+      </div>
+
+      <!-- Model & Resolution -->
+      <div class="panel">
+        <h2>2. 模型與解析度</h2>
+        <div class="segmented" id="modelSelector">
+          <button class="seg-btn" data-model="official">Official (LOL-v1)</button>
+          <button class="seg-btn active" data-model="ours_det_v3">Ours v3 (偵測平衡)</button>
+          <button class="seg-btn" data-model="ours_visual">Ours Visual (組員A)</button>
+        </div>
+        <div class="row-between">
+          <label for="resSelect">推論解析度（32 倍數）</label>
+          <select id="resSelect">
+            <option value="256x192">256 × 192（極速）</option>
+            <option value="320x256" selected>320 × 256（手機推薦）</option>
+            <option value="384x288">384 × 288（平衡）</option>
+            <option value="512x384">512 × 384（高畫質）</option>
+          </select>
+        </div>
+        <div class="row-between">
+          <span class="hint-text">臨時測試未上架的模型：</span>
+          <label class="btn btn-small file-btn">
+            + 載入本地 .onnx
+            <input type="file" id="inputCustomOnnx" accept=".onnx" hidden />
+          </label>
+        </div>
+      </div>
+
+      <!-- Gain-EMA Anti-Flicker -->
+      <div class="panel">
+        <h2>3. 影片／鏡頭防閃爍（Gain-EMA）</h2>
+        <div class="row-between">
+          <label class="switch-label" for="emaToggle">
+            啟用時序增益平滑（免訓練防閃爍）
+          </label>
+          <input type="checkbox" id="emaToggle" checked />
+        </div>
+        <div class="slider-row">
+          <label for="emaAlpha">平滑係數 α：<strong id="emaAlphaVal">0.75</strong></label>
+          <input type="range" id="emaAlpha" min="0.10" max="1.00" step="0.05" value="0.75" />
+        </div>
+        <p class="hint-text">
+          對增益場 <code>G = 增強圖 / (原圖 + 1e-4)</code> 做指數移動平均，α 越小越穩、1.00 為關閉平滑。
+        </p>
+      </div>
+
+      <!-- Benchmark Copy -->
+      <div class="panel">
+        <h2>4. 跨裝置實測紀錄</h2>
+        <p class="hint-text" id="deviceSummary">裝置偵測中…</p>
+        <button id="btnCopyBench" class="btn btn-secondary full-width">📋 複製目前實測數據（填入報告表格）</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Hidden media & offscreen canvases -->
+  <video id="videoEl" playsinline muted loop style="display:none;"></video>
+  <canvas id="offscreenIn" style="display:none;"></canvas>
+  <canvas id="offscreenOut" style="display:none;"></canvas>
+
+  <script src="app.js"></script>
+</body>
+</html>
