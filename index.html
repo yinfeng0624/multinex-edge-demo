@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Multinex Edge Web Demo — 即時低光增強</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=3" />
   <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.all.min.js"></script>
 </head>
 <body>
@@ -28,7 +28,7 @@
       </div>
 
       <!-- Side-by-Side Full Frames -->
-      <div class="side-by-side-grid" id="sideBySideView">
+      <div class="side-by-side-grid" id="sideBySideView" style="position: relative;">
         <div class="pane">
           <canvas id="rawCanvas"></canvas>
           <div class="label-tag label-left">Raw 原始畫面</div>
@@ -43,7 +43,7 @@
       </div>
 
       <!-- Split Slider View -->
-      <div class="viewer-wrapper" id="viewerWrapper" style="display:none;">
+      <div class="viewer-wrapper" id="viewerWrapper" style="position: relative; display:none;">
         <canvas id="displayCanvas"></canvas>
         <div class="label-tag label-left">Raw 原始暗圖</div>
         <div class="label-tag label-right" id="afterLabel">Ours v3 增強</div>
@@ -110,10 +110,10 @@
         <div class="row-between">
           <label for="resSelect">推論解析度（32 倍數）</label>
           <select id="resSelect">
-            <option value="160x128">160 × 128（極速流暢，手機推薦）</option>
-            <option value="192x160" selected>192 × 160（流暢平衡）</option>
-            <option value="256x192">256 × 192（WebGPU 推薦）</option>
-            <option value="320x256">320 × 256（高畫質）</option>
+            <option value="96x64">96 × 64（超極速，舊手機推薦）</option>
+            <option value="128x96" selected>128 × 96（手機即時推薦）</option>
+            <option value="160x128">160 × 128（平衡）</option>
+            <option value="256x192">256 × 192（電腦 / WebGPU）</option>
           </select>
         </div>
         <div class="row-between">
@@ -157,6 +157,6 @@
   <canvas id="offscreenIn" style="display:none;"></canvas>
   <canvas id="offscreenOut" style="display:none;"></canvas>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>

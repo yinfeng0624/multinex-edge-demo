@@ -66,11 +66,17 @@ let activeBackend = "--";
 let currentModelKey = "ours_det_v3";
 let viewMode = "side-by-side"; // "side-by-side" | "split"
 let userPickedRes = false;
-let inferW = 192;
-let inferH = 160;
+let inferW = 128;
+let inferH = 96;
+let dispW = 320;
+let dispH = 240;
 let splitRatio = 0.5;
 let inputArr = null;
+let gainBuf = null;
 let outImgData = null;
+
+const dispInCanvas = document.createElement("canvas");
+const dispInCtx = dispInCanvas.getContext("2d", { willReadFrequently: true });
 
 let sourceMode = "none"; // "none" | "camera" | "video" | "synth" | "image"
 let facingMode = "environment";
@@ -151,7 +157,7 @@ async function loadModel(key, customBuffer = null) {
       currentModelKey = key;
     }
     if (activeBackend === "WASM" && !userPickedRes) {
-      resSelect.value = "160x128";
+      resSelect.value = "128x96";
       updateResolution();
     }
     const labelText = MODEL_LABELS[currentModelKey] || "Enhanced";
@@ -178,24 +184,31 @@ function updateResolution() {
   const [w, h] = resSelect.value.split("x").map(Number);
   inferW = w;
   inferH = h;
+  dispW = Math.max(320, inferW);
+  dispH = Math.max(240, inferH);
+
+  dispInCanvas.width = dispW;
+  dispInCanvas.height = dispH;
   offscreenIn.width = inferW;
   offscreenIn.height = inferH;
-  offscreenOut.width = inferW;
-  offscreenOut.height = inferH;
-  rawCanvas.width = inferW;
-  rawCanvas.height = inferH;
-  enhCanvas.width = inferW;
-  enhCanvas.height = inferH;
-  displayCanvas.width = inferW;
-  displayCanvas.height = inferH;
-  synthCanvas.width = inferW;
-  synthCanvas.height = inferH;
+  offscreenOut.width = dispW;
+  offscreenOut.height = dispH;
+  rawCanvas.width = dispW;
+  rawCanvas.height = dispH;
+  enhCanvas.width = dispW;
+  enhCanvas.height = dispH;
+  displayCanvas.width = dispW;
+  displayCanvas.height = dispH;
+  synthCanvas.width = dispW;
+  synthCanvas.height = dispH;
+
   inputArr = new Float32Array(3 * inferW * inferH);
-  outImgData = offOutCtx.createImageData(inferW, inferH);
+  gainBuf = new Float32Array(3 * inferW * inferH);
+  outImgData = offOutCtx.createImageData(dispW, dispH);
   prevGain = null;
   fpsSmooth = 0;
   latencySmooth = 0;
-  metricRes.textContent = `${inferW}×${inferH}`;
+  metricRes.textContent = `${inferW}×${inferH} → ${dispW}×${dispH}`;
 }
 
 function stopCurrentSource() {
@@ -271,8 +284,12 @@ async function runSingleFrame(drawSource, useTemporalEma) {
   try {
     const tStart = performance.now();
 
-    // 1. Draw input frame onto offscreenIn (inferW x inferH)
-    offInCtx.drawImage(drawSource, 0, 0, inferW, inferH);
+    // 1. Draw crisp frame onto dispInCanvas (dispW x dispH), then downscale to offscreenIn (inferW x inferH)
+    dispInCtx.drawImage(drawSource, 0, 0, dispW, dispH);
+    const dispImgData = dispInCtx.getImageData(0, 0, dispW, dispH);
+    const dispRgba = dispImgData.data;
+
+    offInCtx.drawImage(dispInCanvas, 0, 0, inferW, inferH);
     const imgData = offInCtx.getImageData(0, 0, inferW, inferH);
     const rgba = imgData.data;
     const numPixels = inferW * inferH;
@@ -295,51 +312,97 @@ async function runSingleFrame(drawSource, useTemporalEma) {
 
     const rawOut = results.output.data;
 
-    // 3. Gain-EMA Anti-Flicker (matches Member C's formula)
+    // 3. Stabilized Retinex Gain Map + Gain-EMA Anti-Flicker at low-res (inferW x inferH)
     const applyEma = useTemporalEma && emaToggle.checked;
     const alpha = parseFloat(emaAlphaSlider.value);
     const totalFloats = 3 * numPixels;
+    const GAIN_EPS = 0.02;
+
+    if (!gainBuf || gainBuf.length !== totalFloats) {
+      gainBuf = new Float32Array(totalFloats);
+    }
 
     if (applyEma) {
       if (!prevGain || prevGain.length !== totalFloats) {
         prevGain = new Float32Array(totalFloats);
         for (let j = 0; j < totalFloats; j++) {
           const outClamped = Math.min(1.0, Math.max(0.0, rawOut[j]));
-          prevGain[j] = outClamped / (inputArr[j] + 1e-4);
+          prevGain[j] = (outClamped + GAIN_EPS) / (inputArr[j] + GAIN_EPS);
         }
       } else {
         const oneMinusAlpha = 1.0 - alpha;
         for (let j = 0; j < totalFloats; j++) {
           const outClamped = Math.min(1.0, Math.max(0.0, rawOut[j]));
-          const curGain = outClamped / (inputArr[j] + 1e-4);
+          const curGain = (outClamped + GAIN_EPS) / (inputArr[j] + GAIN_EPS);
           prevGain[j] = alpha * curGain + oneMinusAlpha * prevGain[j];
         }
       }
     } else {
       prevGain = null;
+      for (let j = 0; j < totalFloats; j++) {
+        const outClamped = Math.min(1.0, Math.max(0.0, rawOut[j]));
+        gainBuf[j] = (outClamped + GAIN_EPS) / (inputArr[j] + GAIN_EPS);
+      }
     }
 
-    // 4. Convert NCHW float32 -> HWC RGBA uint8 on offscreenOut (reuse outImgData)
-    if (!outImgData || outImgData.width !== inferW || outImgData.height !== inferH) {
-      outImgData = offOutCtx.createImageData(inferW, inferH);
+    const activeGain = applyEma && prevGain ? prevGain : gainBuf;
+
+    // 4. Retinex Guided Upsampling: bilinearly sample smooth gain map onto crisp dispW x dispH input
+    if (!outImgData || outImgData.width !== dispW || outImgData.height !== dispH) {
+      outImgData = offOutCtx.createImageData(dispW, dispH);
     }
     const outRgba = outImgData.data;
-    for (let i = 0; i < numPixels; i++) {
-      let r, g, b;
-      if (applyEma && prevGain) {
-        r = inputArr[i] * prevGain[i];
-        g = inputArr[numPixels + i] * prevGain[numPixels + i];
-        b = inputArr[2 * numPixels + i] * prevGain[2 * numPixels + i];
-      } else {
-        r = rawOut[i];
-        g = rawOut[numPixels + i];
-        b = rawOut[2 * numPixels + i];
+    const scaleX = inferW / dispW;
+    const scaleY = inferH / dispH;
+    const maxGX = inferW - 1;
+    const maxGY = inferH - 1;
+    const offG = numPixels;
+    const offB = 2 * numPixels;
+
+    for (let y = 0; y < dispH; y++) {
+      const gy = Math.min(maxGY, Math.max(0, (y + 0.5) * scaleY - 0.5));
+      const y0 = gy | 0;
+      const y1 = y0 < maxGY ? y0 + 1 : maxGY;
+      const fy = gy - y0;
+      const wy0 = 1.0 - fy;
+      const row0 = y0 * inferW;
+      const row1 = y1 * inferW;
+
+      for (let x = 0; x < dispW; x++) {
+        const gx = Math.min(maxGX, Math.max(0, (x + 0.5) * scaleX - 0.5));
+        const x0 = gx | 0;
+        const x1 = x0 < maxGX ? x0 + 1 : maxGX;
+        const fx = gx - x0;
+        const wx0 = 1.0 - fx;
+
+        const w00 = wx0 * wy0;
+        const w10 = fx * wy0;
+        const w01 = wx0 * fy;
+        const w11 = fx * fy;
+
+        const i00 = row0 + x0;
+        const i10 = row0 + x1;
+        const i01 = row1 + x0;
+        const i11 = row1 + x1;
+
+        const gR = activeGain[i00] * w00 + activeGain[i10] * w10 + activeGain[i01] * w01 + activeGain[i11] * w11;
+        const gG = activeGain[offG + i00] * w00 + activeGain[offG + i10] * w10 + activeGain[offG + i01] * w01 + activeGain[offG + i11] * w11;
+        const gB = activeGain[offB + i00] * w00 + activeGain[offB + i10] * w10 + activeGain[offB + i01] * w01 + activeGain[offB + i11] * w11;
+
+        const p4 = (y * dispW + x) * 4;
+        const inR = dispRgba[p4] / 255.0;
+        const inG = dispRgba[p4 + 1] / 255.0;
+        const inB = dispRgba[p4 + 2] / 255.0;
+
+        const outR = (inR + GAIN_EPS) * gR - GAIN_EPS;
+        const outG = (inG + GAIN_EPS) * gG - GAIN_EPS;
+        const outB = (inB + GAIN_EPS) * gB - GAIN_EPS;
+
+        outRgba[p4] = Math.min(255, Math.max(0, Math.round(outR * 255)));
+        outRgba[p4 + 1] = Math.min(255, Math.max(0, Math.round(outG * 255)));
+        outRgba[p4 + 2] = Math.min(255, Math.max(0, Math.round(outB * 255)));
+        outRgba[p4 + 3] = 255;
       }
-      const idx4 = i * 4;
-      outRgba[idx4] = Math.min(255, Math.max(0, Math.round(r * 255)));
-      outRgba[idx4 + 1] = Math.min(255, Math.max(0, Math.round(g * 255)));
-      outRgba[idx4 + 2] = Math.min(255, Math.max(0, Math.round(b * 255)));
-      outRgba[idx4 + 3] = 255;
     }
     offOutCtx.putImageData(outImgData, 0, 0);
 
@@ -365,23 +428,23 @@ async function runSingleFrame(drawSource, useTemporalEma) {
 
 function renderOutput() {
   if (viewMode === "side-by-side") {
-    rawCtx.drawImage(offscreenIn, 0, 0, inferW, inferH);
-    enhCtx.drawImage(offscreenOut, 0, 0, inferW, inferH);
+    rawCtx.drawImage(dispInCanvas, 0, 0, dispW, dispH);
+    enhCtx.drawImage(offscreenOut, 0, 0, dispW, dispH);
   } else {
     renderSplitView();
   }
 }
 
 function renderSplitView() {
-  const splitX = Math.round(inferW * splitRatio);
+  const splitX = Math.round(dispW * splitRatio);
   // Left: Raw Dark Input
-  displayCtx.drawImage(offscreenIn, 0, 0, splitX, inferH, 0, 0, splitX, inferH);
+  displayCtx.drawImage(dispInCanvas, 0, 0, splitX, dispH, 0, 0, splitX, dispH);
   // Right: Enhanced Output
-  if (splitX < inferW) {
+  if (splitX < dispW) {
     displayCtx.drawImage(
       offscreenOut,
-      splitX, 0, inferW - splitX, inferH,
-      splitX, 0, inferW - splitX, inferH
+      splitX, 0, dispW - splitX, dispH,
+      splitX, 0, dispW - splitX, dispH
     );
   }
 }
