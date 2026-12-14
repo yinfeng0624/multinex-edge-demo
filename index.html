@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Multinex Edge Web Demo — 即時低光增強</title>
-  <link rel="stylesheet" href="style.css?v=3" />
+  <link rel="stylesheet" href="style.css?v=4" />
   <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.all.min.js"></script>
 </head>
 <body>
@@ -35,7 +35,7 @@
         </div>
         <div class="pane">
           <canvas id="enhCanvas"></canvas>
-          <div class="label-tag label-right" id="afterLabelSide">Ours v3 增強</div>
+          <div class="label-tag label-right" id="afterLabelSide">Official (LOL-v1) 增強</div>
         </div>
         <div id="emptyOverlaySide" class="empty-overlay">
           <p>選擇下方 <strong>「開啟後鏡頭」</strong>、<strong>「模擬暗景影片」</strong> 或 <strong>「上傳圖片」</strong> 開始即時推論</p>
@@ -46,7 +46,7 @@
       <div class="viewer-wrapper" id="viewerWrapper" style="position: relative; display:none;">
         <canvas id="displayCanvas"></canvas>
         <div class="label-tag label-left">Raw 原始暗圖</div>
-        <div class="label-tag label-right" id="afterLabel">Ours v3 增強</div>
+        <div class="label-tag label-right" id="afterLabel">Official (LOL-v1) 增強</div>
         <div class="split-line" id="splitLine" style="left: 50%;">
           <div class="split-handle" aria-label="左右對比拉桿">⇄</div>
         </div>
@@ -76,11 +76,10 @@
       </div>
     </section>
 
-    <!-- Controls -->
+    <!-- Controls (Input Source Only) -->
     <section class="controls-grid">
-      <!-- Input Source -->
       <div class="panel">
-        <h2>1. 輸入來源</h2>
+        <h2>輸入來源</h2>
         <div class="btn-row">
           <button id="btnCamera" class="btn btn-primary">📷 開啟後鏡頭</button>
           <button id="btnFlipCam" class="btn btn-secondary" disabled>🔄 切換前後鏡頭</button>
@@ -98,57 +97,6 @@
           </label>
         </div>
       </div>
-
-      <!-- Model & Resolution -->
-      <div class="panel">
-        <h2>2. 模型與解析度</h2>
-        <div class="segmented" id="modelSelector">
-          <button class="seg-btn" data-model="official">Official (LOL-v1)</button>
-          <button class="seg-btn active" data-model="ours_det_v3">Ours v3 (偵測平衡)</button>
-          <button class="seg-btn" data-model="ours_visual">Ours Visual (組員A)</button>
-        </div>
-        <div class="row-between">
-          <label for="resSelect">推論解析度（32 倍數）</label>
-          <select id="resSelect">
-            <option value="96x64">96 × 64（超極速，舊手機推薦）</option>
-            <option value="128x96" selected>128 × 96（手機即時推薦）</option>
-            <option value="160x128">160 × 128（平衡）</option>
-            <option value="256x192">256 × 192（電腦 / WebGPU）</option>
-          </select>
-        </div>
-        <div class="row-between">
-          <span class="hint-text">臨時測試未上架的模型：</span>
-          <label class="btn btn-small file-btn">
-            + 載入本地 .onnx
-            <input type="file" id="inputCustomOnnx" accept=".onnx" hidden />
-          </label>
-        </div>
-      </div>
-
-      <!-- Gain-EMA Anti-Flicker -->
-      <div class="panel">
-        <h2>3. 影片／鏡頭防閃爍（Gain-EMA）</h2>
-        <div class="row-between">
-          <label class="switch-label" for="emaToggle">
-            啟用時序增益平滑（免訓練防閃爍）
-          </label>
-          <input type="checkbox" id="emaToggle" checked />
-        </div>
-        <div class="slider-row">
-          <label for="emaAlpha">平滑係數 α：<strong id="emaAlphaVal">0.75</strong></label>
-          <input type="range" id="emaAlpha" min="0.10" max="1.00" step="0.05" value="0.75" />
-        </div>
-        <p class="hint-text">
-          對增益場 <code>G = 增強圖 / (原圖 + 1e-4)</code> 做指數移動平均，α 越小越穩、1.00 為關閉平滑。
-        </p>
-      </div>
-
-      <!-- Benchmark Copy -->
-      <div class="panel">
-        <h2>4. 跨裝置實測紀錄</h2>
-        <p class="hint-text" id="deviceSummary">裝置偵測中…</p>
-        <button id="btnCopyBench" class="btn btn-secondary full-width">📋 複製目前實測數據（填入報告表格）</button>
-      </div>
     </section>
   </main>
 
@@ -157,6 +105,6 @@
   <canvas id="offscreenIn" style="display:none;"></canvas>
   <canvas id="offscreenOut" style="display:none;"></canvas>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>
